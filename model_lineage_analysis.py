@@ -1,7 +1,7 @@
 """Model lineage analysis: base vs. derivative models and who publishes them.
 
 Questions (from the Oct 22 2026 meeting):
-  1. Of the most-downloaded models (top 0.01% = 313 of ~3.1M), which are base
+  1. Of the most-downloaded models (top 313, about 0.01% of the Hub), which are base
      models and which are derivatives (fine-tunes, quantizations, adapters,
      merges)? Who publishes them?
   2. Across the full metadata pull, whose base models do derivatives trace
@@ -27,8 +27,7 @@ public source; a metadata-only baseline is printed for comparison):
     company's weights (e.g. intfloat = Microsoft's E5 releases).
 
 Run:  python3 model_lineage_analysis.py
-Needs the LFS data files (`git lfs pull`). `raw_data/models_popular.jsonl` is
-optional (gitignored) but adds lineage fields for most of the top-313.
+Needs the LFS data files (`git lfs pull`).
 """
 
 # %% Imports and paths
@@ -43,18 +42,18 @@ import pandas as pd
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 
-DOWNLOADS_CSV = "raw_data/hf_model_downloads_10_08_26.csv"
+DOWNLOADS_CSV = "raw_data/hf_model_downloads_12_20_26.csv"
+DATA_DATE = "Dec 20 2026"  # pull date (UTC) of the census and metadata; shown in figure captions
 METADATA_JSONL = [
     "clean_license_data/clean_licenses.jsonl",
     "clean_license_data/unresolved_licenses.jsonl",
 ]
-OPTIONAL_METADATA_JSONL = "raw_data/models_popular.jsonl"
 AUTHOR_TYPES_CSV = "model_lineage/author_types.csv"
 # Evidence-backed corrections (each row cites a public source):
 UNDECLARED_PARENTS_CSV = "model_lineage/undeclared_parents.csv"   # parent links the metadata omits
 PUBLISHER_OVERRIDES_CSV = "model_lineage/publisher_overrides.csv"  # accounts/models published on a company's behalf
 ORG_CLASSIFICATION_CSV = "model_lineage/org_classification.csv"    # market cap + compute flag + ECI name per company
-ECI_SNAPSHOT_CSV = "model_lineage/eci_scores_snapshot.csv"         # Epoch Capabilities Index, CC BY 4.0, accessed 2026-11-08
+ECI_SNAPSHOT_CSV = "model_lineage/eci_scores_snapshot.csv"         # Epoch Capabilities Index, CC BY 4.0, accessed 2026-12-20
 
 # Frontier developer = passes EITHER test (EU AI Act Annex XIII lists both kinds of criteria):
 #   capability test: released a model within CAPABILITY_GAP_ECI points of the best model available at
@@ -64,12 +63,13 @@ ECI_SNAPSHOT_CSV = "model_lineage/eci_scores_snapshot.csv"         # Epoch Capab
 CAPABILITY_GAP_ECI = 5.0
 CAPABILITY_START = "2024-01-01"  # ECI coverage is thin before 2024, which would make early gaps trivially small
 OUT_DIR = "model_lineage/output"
-TOP_N = 313  # top 0.01% of models by all-time downloads
+TOP_N = 313  # ~0.01% of models by all-time downloads (exactly 0.01% in the Oct 2026 census; kept fixed so runs compare)
 
 RELATIONS = ["finetune", "quantized", "adapter", "merge"]
 UNLABELED = "Unlabeled (long tail)"
 # Companies are split by two public, checkable tests (see org_classification.csv):
 #   Big Tech  = publicly listed tech company with market cap >= $100B
+#               (a subsidiary is measured by its listed parent: Google via Alphabet, xAI via SpaceX)
 #   Frontier  = has trained a model with > 1e25 training FLOP (EU AI Act Art. 51
 #               presumption of high-impact capabilities), per Epoch AI's compute field
 BIG_FRONTIER = "Big Tech + frontier developer"
@@ -169,27 +169,8 @@ def load_models() -> pd.DataFrame:
                     "id": d["id"],
                     "bases": as_list(card.get("base_model")),
                     "relation": rels.most_common(1)[0][0] if rels else None,
-                    "pipeline_tag": card.get("pipeline_tag"),
+                    "pipeline_tag": d.get("pipeline_tag") or card.get("pipeline_tag"),
                 }
-    if os.path.exists(OPTIONAL_METADATA_JSONL):
-        with open(OPTIONAL_METADATA_JSONL, encoding="utf-8") as f:
-            for line in f:
-                d = json.loads(line)
-                bases = as_list(d.get("base_model"))
-                r = recs.get(d["id"])
-                if r is None:
-                    recs[d["id"]] = {
-                        "id": d["id"], "bases": bases,
-                        "relation": d.get("base_model_relation"),
-                        "pipeline_tag": d.get("pipeline_tag"),
-                    }
-                else:
-                    r["bases"] = r["bases"] or bases
-                    r["relation"] = r["relation"] or d.get("base_model_relation")
-                    r["pipeline_tag"] = r["pipeline_tag"] or d.get("pipeline_tag")
-    else:
-        print(f"Note: {OPTIONAL_METADATA_JSONL} not found; lineage coverage of the top {TOP_N} will be lower.")
-
     models = pd.DataFrame(recs.values())
     downloads = pd.read_csv(DOWNLOADS_CSV).set_index("id")["downloads_all_time"]
     models["downloads"] = models["id"].map(downloads).fillna(0).astype("int64")
@@ -403,7 +384,7 @@ def fig_top_models(top, path):
               loc="lower right", frameon=False, fontsize=8.5, title="Shade = lineage", title_fontsize=8.5)
     ax.set_title(f"Who publishes the top {TOP_N} most-downloaded models, and do they declare a parent?",
                  loc="left", fontsize=11.5, color=INK, pad=12)
-    fig.text(0.01, 0.01, "Top 0.01% of ~3.1M Hub models by all-time downloads (Oct 8 2026 pull). "
+    fig.text(0.01, 0.01, f"Top {TOP_N} (~0.01%) of all Hub models by all-time downloads ({DATA_DATE} pull). "
              "'No declared parent' ≠ base model: many older fine-tunes never filled in base_model.",
              fontsize=7.5, color=INK_2)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
@@ -511,7 +492,7 @@ def fig_top_roots(roots, path, k=20):
     ax.barh(np.arange(len(r)), r["n_derivatives"] - 0.6, height=0.68,
             color=[TYPE_COLORS[t] for t in r["publisher_type"]])
     for yi, (n, rel) in enumerate(zip(r["n_derivatives"], r["top_relation"])):
-        ax.text(n + 3, yi, f"{n:,}  (mostly {rel})", va="center", fontsize=8, color=INK_2)
+        ax.text(n + r["n_derivatives"].max() * 0.006, yi, f"{n:,}  (mostly {rel})", va="center", fontsize=8, color=INK_2)
     ax.set_yticks(np.arange(len(r)), r.index, fontsize=8.5, color=INK)
     ax.set_xlim(0, r["n_derivatives"].max() * 1.3)
     ax.set_xlabel("Declared derivatives (all generations) in the pulled metadata", color=INK_2, fontsize=9)
@@ -631,7 +612,7 @@ def run(verbose: bool = True) -> dict:
     fig_lineage_flow(kids.assign(root_type=for_figure(kids["root_type"]), child_type=for_figure(kids["child_type"])), f"{OUT_DIR}/fig2_lineage_flow.png")
     fig_top_roots(roots.assign(publisher_type=for_figure(roots["publisher_type"])), f"{OUT_DIR}/fig3_top_root_models.png")
     # Total footprint: a group's OWN models plus every derivative traced back to its models,
-    # as a share of ALL Hub downloads (all ~3.1M models in the downloads file).
+    # as a share of ALL Hub downloads (every model in the downloads file).
     fp_group, fp_company, fp_total = total_footprint(downloads, kids, attr, orgs)
     fp_group.to_csv(f"{OUT_DIR}/footprint_by_group.csv")
     fp_company.to_csv(f"{OUT_DIR}/footprint_by_company.csv")
