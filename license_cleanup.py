@@ -3,6 +3,11 @@ import os
 import re
 from huggingface_hub import hf_hub_download
 
+# Tier 3b scans the README body for models that declare no license at all. On the Oct 2026 data it changed
+# only 344 of ~58,000 such models (0.6%, many of them placeholder text), and it costs 1-2 rate-limited
+# downloads per model, i.e. 12+ hours on the full >=100-download set. Set to True to run it anyway.
+SCAN_README_BODY = False
+
 def fetch_license_info_from_readme(model_id, token=None):
     """
     Downloads the README and extracts the prioritized license name and the license link.
@@ -66,8 +71,16 @@ def license_resolver(model, hf_token=None):
             current_license = tag.split(':', 1)[1]
             break
 
-    # Tier 3: If still ambiguous, hit the Hugging Face API
+    # Tier 3a: the README's YAML header is already in card_data, so read license_name/link from there
     if current_license in ambiguous_licenses:
+        card = model.get('card_data') or {}
+        if isinstance(card.get('license_name'), str) and card['license_name'].strip():
+            current_license = card['license_name'].strip()
+        if isinstance(card.get('license_link'), str) and card['license_link'].strip():
+            current_link = card['license_link'].strip()
+
+    # Tier 3b: If still ambiguous, hit the Hugging Face API
+    if SCAN_README_BODY and current_license in ambiguous_licenses:
         model_id = model.get('id')
         if model_id:
             name, link = fetch_license_info_from_readme(model_id, hf_token)
@@ -90,6 +103,7 @@ def process_full_dataset(input_file, cleaned_file, unresolved_file, hf_token=Non
     flag_licenses = {'unknown', 'other', 'none'}
     processed_count = 0
     unresolved_count = 0
+    seen_ids = set()
 
     print(f"Starting processing: {input_file}...")
 
@@ -103,10 +117,10 @@ def process_full_dataset(input_file, cleaned_file, unresolved_file, hf_token=Non
             model = json.loads(line)
 
             #check if the model id exists in the cleaned file already and skip it, saving API calls and processing time
-            with open(cleaned_file, 'r', encoding='utf-8') as f_check:
-                if any(model.get('id') == json.loads(existing_line).get('id') for existing_line in f_check):
-                    print(f"Skipping {model.get('id')} as it already exists in the cleaned file.")
-                    continue
+            if model.get('id') in seen_ids:
+                print(f"Skipping {model.get('id')} as it already exists in the cleaned file.")
+                continue
+            seen_ids.add(model.get('id'))
             
             # Resolve the license and link
             resolved_name, resolved_link = license_resolver(model, hf_token)
@@ -114,6 +128,7 @@ def process_full_dataset(input_file, cleaned_file, unresolved_file, hf_token=Non
             # Update model object
             model['license'] = resolved_name
             model['license_link'] = resolved_link
+            model.pop('siblings', None)  # file lists stay in the raw file; they would roughly double the size here
             
             # Always write to cleaned file
             f_cleaned.write(json.dumps(model) + '\n')
@@ -125,7 +140,7 @@ def process_full_dataset(input_file, cleaned_file, unresolved_file, hf_token=Non
                 unresolved_count += 1
             
             # Progress indicator for long files
-            if processed_count % 100 == 0:
+            if processed_count % 100_000 == 0:
                 print(f"Processed {processed_count} models...")
 
     print("\n" + "="*30)
@@ -139,7 +154,7 @@ def process_full_dataset(input_file, cleaned_file, unresolved_file, hf_token=Non
 if __name__ == "__main__":
     # --- Configuration ---
     #TODO cleanup to make sure it's more robust/reusable/repeatble
-    INPUT_FILE = 'raw_data/hf_models_09_21_26.jsonl' #the latest raw data
+    INPUT_FILE = 'raw_data/hf_models_12_20_26.jsonl' #the latest raw data
     CLEANED_FILE = 'clean_license_data/clean_licenses.jsonl'
     UNRESOLVED_FILE = 'clean_license_data/unresolved_licenses.jsonl'
     HF_TOKEN = os.getenv("HF_TOKEN") 
