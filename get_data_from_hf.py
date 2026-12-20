@@ -37,7 +37,8 @@ You will have to restart VS code after setting the variable for it to take effec
 
 # Search
 QUERY = None                 # None = all models; e.g. "open" to search by string
-LIMIT = 300_000                 # None = no limit
+LIMIT = None                 # None = no limit. Applied BEFORE the download filter below, so any cap drops eligible models
+SORT = "createdAt"           # stable order for a full listing (the API default is trending, which shifts during the pull)
 
 # Output
 DATE = datetime.now().strftime("%m_%d_%y")
@@ -45,7 +46,6 @@ OUT_JSONL = f"raw_data/hf_models_{DATE}.jsonl"
 
 # Authentication
 HF_TOKEN = os.getenv("HF_TOKEN")
-print(HF_TOKEN)
 
 # Error handling
 MAX_RETRIES = 3
@@ -102,10 +102,8 @@ def resolve_license(card_data, tags):
 # %% Setup
 
 if not HF_TOKEN:
-    raise RuntimeError(
-        "HF_TOKEN is not set. "
-        "Set it in your environment before running this script."
-    )
+    # The model listing is public; a token only raises the rate limit.
+    print("HF_TOKEN is not set; continuing unauthenticated (lower rate limit).")
 
 api = HfApi(token=HF_TOKEN)
 
@@ -116,6 +114,12 @@ EXPAND_FIELDS = [
     "downloadsAllTime",
     "tags",
     "cardData",
+    "pipeline_tag",
+    "library_name",
+    "likes",
+    "gated",
+    "downloads",             # last 30 days
+    "siblings",              # files in the repo; saved as a list of filenames
 ]
 
 
@@ -126,6 +130,7 @@ def download_models():
 
     seen = set()
     count = 0
+    listed = 0
     retry = 0
 
     print("Starting Hugging Face model metadata download")
@@ -141,15 +146,20 @@ def download_models():
                 kwargs = {
                     "expand": EXPAND_FIELDS,
                     "limit": LIMIT,
+                    "sort": SORT,
                 }
 
                 if QUERY:
                     kwargs["search"] = QUERY
 
                 models = api.list_models(**kwargs)
+                listed = 0
 
                 for model in models:
                     model_id = model.id
+                    listed += 1
+                    if listed % 100_000 == 0:
+                        print(f"Listed {listed:,} models, kept {count:,}", flush=True)
 
                     # Prevent duplicates if a retry restarts the iterator
                     if model_id in seen:
@@ -167,6 +177,12 @@ def download_models():
                         "license": resolve_license(card_data, tags),
                         "tags": tags,
                         "card_data": card_data,
+                        "pipeline_tag": model.pipeline_tag,
+                        "library_name": model.library_name,
+                        "likes": model.likes,
+                        "gated": model.gated,
+                        "downloads_last_30_days": model.downloads,
+                        "siblings": [s.rfilename for s in model.siblings or []],
                     }
                     #don't save models with less than 100 downloads
                     if record["downloads_all_time"] is not None and record["downloads_all_time"] < 100:
@@ -218,6 +234,7 @@ def download_models():
 
     print()
     print("Finished.")
+    print(f"Listed: {listed:,} models")
     print(f"Collected: {count:,} models")
     print(f"Saved to: {OUT_JSONL}")
 
